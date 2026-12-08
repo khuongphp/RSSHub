@@ -1,4 +1,5 @@
-import * as cheerio from 'cheerio';
+import type { CheerioAPI } from 'cheerio';
+import { load } from 'cheerio';
 import CryptoJS from 'crypto-js';
 
 import { config } from '@/config';
@@ -6,8 +7,7 @@ import type { DataItem } from '@/types';
 import cache from '@/utils/cache';
 import logger from '@/utils/logger';
 import ofetch from '@/utils/ofetch';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseRelativeDate } from '@/utils/time';
 
 const hints = ['globalThis', 'headless', 'languages', 'permHook', 'vendor', 'webDriverValue', 'webdriver'];
 export const baseUrl = 'https://www.myzaker.com';
@@ -52,7 +52,13 @@ export const getSafeLineCookieWithData = async (link): Promise<{ cookie: string;
     const cacheAge = 3600;
     const cacheIn = await cache.get(cacheKey, false);
     if (cacheIn) {
-        return JSON.parse(cacheIn);
+        const cookie = JSON.parse(cacheIn);
+        const data = await ofetch<string>(link, {
+            headers: {
+                Cookie: cookie,
+            },
+        });
+        return { cookie, data };
     }
     const apiBaseUrl = 'https://challenge.rivers.chaitin.cn/captcha/api';
 
@@ -146,7 +152,7 @@ export const getSafeLineCookieWithData = async (link): Promise<{ cookie: string;
     };
 };
 
-export const parseList = ($: cheerio.CheerioAPI) => {
+export const parseList = ($: CheerioAPI): DataItem[] => {
     const winPageData = JSON.parse(
         $('script:contains("window.WinPageData")')
             .text()
@@ -156,22 +162,22 @@ export const parseList = ($: cheerio.CheerioAPI) => {
     return winPageData.data.article.map((item) => ({
         title: item.title,
         description: item.desc,
-        link: 'https:' + item.url,
+        link: new URL(item.url, baseUrl).href,
         author: item.author_name,
-        pubDate: timezone(parseDate(item.date, 'MM月DD日'), 8),
+        pubDate: parseRelativeDate(item.date, 'MM月DD日'),
         category: item.tag.map((t) => t.tag),
         image: item.thumbnail_mpic,
-    })) as DataItem[];
+    }));
 };
 
 export const fetchItem = async (item: DataItem, cookie: string) => {
     const response = await ofetch(item.link!, {
         headers: {
-            Cookie: cookie as string,
+            Cookie: cookie,
         },
     });
 
-    const $ = cheerio.load(response);
+    const $ = load(response);
 
     const content = $('div.article_content div');
     content.find('img').each((_, img) => {

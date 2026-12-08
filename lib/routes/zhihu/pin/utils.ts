@@ -1,4 +1,29 @@
-import { parseDate } from '@/utils/parse-date';
+import cache from '@/utils/cache';
+import got from '@/utils/got';
+import logger from '@/utils/logger';
+import { parseDate } from '@/utils/time';
+
+// The moments endpoint omits cards attached to a pin, so only pin feed routes enrich items from the detail endpoint.
+const enrichTargetContent = async (target) => {
+    if (!target?.id) {
+        return target;
+    }
+
+    try {
+        const content = await cache.tryGet(`zhihu:pin:detail-content:${target.id}`, async () => {
+            const { data } = await got(`https://api.zhihu.com/pins/${target.id}`);
+            return data?.content;
+        });
+
+        return {
+            ...target,
+            content: Array.isArray(content) && content.length > 0 ? content : target.content,
+        };
+    } catch (error) {
+        logger.debug(`Failed to fetch Zhihu pin detail ${target.id}: ${error instanceof Error ? error.message : String(error)}`);
+        return target;
+    }
+};
 
 const generateDescription = (target, description = '') => {
     for (const item of target.content) {
@@ -8,32 +33,27 @@ const generateDescription = (target, description = '') => {
                 break;
 
             case 'image':
-                description += `<img src="${item.url.replaceAll(/_.+\.jpg/g, '.jpg')}" />`;
+                description += `<img src="${item.url}" />`;
                 break;
 
             case 'video':
                 try {
-                    description += `<video
-            controls="controls"
-            width="${item.playlist.hd.width}"
-            height="${item.playlist.hd.height}"
-            poster="${item.cover_info.thumbnail}"
-            src="${item.playlist.hd.play_url}"
-          >`;
+                    description += `<video controls preload="metadata" width="${item.playlist.hd.width}" height="${item.playlist.hd.height}" poster="${item.cover_info.thumbnail}" src="${item.playlist.hd.play_url}"></video>`;
                 } catch {
-                    description += `<video
-                controls="controls"
-                width="${item.playlist.pop().width}"
-                height="${item.playlist.pop().height}"
-                poster="${item.thumbnail}"
-                src="${item.playlist.pop().play_url}"
-              >`;
+                    const video = item.playlist.find((v) => v.quality === 'hd') ?? item.playlist.at(-1);
+                    description += `<video controls preload="metadata" width="${video.width}" height="${video.height}" poster="${item.thumbnail}" src="${video.url}"></video>`;
                 }
                 break;
 
             case 'link':
                 description += `<div><a href="${item.url}">${item.title}</a><br><img src="${item.image_url}" /></div>`;
                 break;
+
+            case 'link_card': {
+                const label = item.title || item.data_draft_title || (item.data_content_type === 'ANSWER' ? '查看引用回答' : '查看引用内容');
+                description += `<div><a href="${item.url}">${label}</a></div>`;
+                break;
+            }
 
             default:
                 description += '未知类型，请点击<a href="https://github.com/DIYgod/RSSHub/issues">链接</a>提交issue';
@@ -42,14 +62,15 @@ const generateDescription = (target, description = '') => {
     return description;
 };
 
-const generateData = (data) =>
+export const generateData = (data) =>
     data.map((item) => {
         const target = item.target ?? item;
-        const pubDate = parseDate(target.created * 1000);
+        const pubDate = parseDate(target.created, 'X');
+        const updated = parseDate(target.updated, 'X');
         const author = target.author.name;
-        const title = `${author}：${target.excerpt_title}`;
+        const title = target.excerpt_title;
         const link = `https://www.zhihu.com/pin/${target.id}`;
-        let description = generateDescription(target, `<a href="https://www.zhihu.com${target.author.url}">${author}</a>：`);
+        let description = generateDescription(target);
         if (target.origin_pin !== undefined) {
             const t = target.origin_pin;
             const origin_link = `<a href="https://www.zhihu.com/pin/${t.id}">转发原文</a>：`;
@@ -61,8 +82,20 @@ const generateData = (data) =>
             description,
             author,
             pubDate,
+            updated,
+            category: target.tags,
             link,
         };
     });
 
-export { generateData };
+export const generateDataWithDetails = async (data) => {
+    const enrichedData = await Promise.all(
+        data.map(async (item) => {
+            const target = item.target ?? item;
+            const enrichedTarget = await enrichTargetContent(target);
+            return item.target ? { ...item, target: enrichedTarget } : enrichedTarget;
+        })
+    );
+
+    return generateData(enrichedData);
+};

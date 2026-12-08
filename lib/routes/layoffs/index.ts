@@ -3,12 +3,12 @@ import { load } from 'cheerio';
 import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
+import { parseDate } from '@/utils/time';
 
 const ROW_COUNT = 100;
 
 const WEBSITE_URL = 'https://layoffs.fyi';
-const ENTRY_URL = 'https://airtable.com/embed/shrqYt5kSqMzHV9R5/tbl8c8kanuNB6bPYr';
+const ENTRY_URL = 'https://airtable.com/embed/app1PaujS9zxVGUZ4/shroKsHx3SdYYOzeh/tblleV7Pnb6AcPCYL';
 const AIRTABLE_HOST = 'https://airtable.com';
 
 /**
@@ -43,13 +43,15 @@ const getMappings = function (obj) {
 
 export const route: Route = {
     path: '/',
+    categories: ['other'],
+    example: '/layoffs',
     radar: [
         {
             source: ['layoffs.fyi/'],
             target: '',
         },
     ],
-    name: 'Unknown',
+    name: 'Layoff Data Tracker',
     maintainers: ['BrandNewLifeJackie26'],
     handler,
     url: 'layoffs.fyi/',
@@ -97,8 +99,9 @@ async function handler() {
             AIRTABLE_HOST +
             $('script')
                 .text()
-                .match(/urlWithParams: "(.*?)"/)[1]
-                .replaceAll(String.raw`\u002F`, '/');
+                .match(/urlWithParams\s*=\s*"([^"]+)"/)![1]
+                .replaceAll(String.raw`\u002F`, '/')
+                .replace('allowMsgpackOfResult%22%3Atrue', 'allowMsgpackOfResult%22%3Afalse');
 
         // Cache it again
         cache.set(ENTRY_URL, dataSourceUrl);
@@ -144,6 +147,7 @@ async function handler() {
 
             return {
                 title,
+                guid: row.id,
                 description, // the article content
                 pubDate: dateAdded, // Data publish date
                 link: source, // Laid off source link

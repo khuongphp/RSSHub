@@ -1,10 +1,10 @@
 import { load } from 'cheerio';
+import pMap from 'p-map';
 
 import type { Route } from '@/types';
 import cache from '@/utils/cache';
 import got from '@/utils/got';
-import { parseDate } from '@/utils/parse-date';
-import timezone from '@/utils/timezone';
+import { parseDate } from '@/utils/time';
 
 const rootUrl = 'https://www.itsec.gov.cn';
 const currentUrl = `${rootUrl}/zxxw/index.html`;
@@ -40,10 +40,10 @@ async function handler() {
         .toArray()
         .map((item) => {
             const $item = $(item);
-            const $link = $item.find('a').first();
+            const $link = $item.find('a');
             const title = $link.text() || $link.prop('title');
             const href = $link.prop('href');
-            const date = $item.find('span').first().text().trim();
+            const date = $item.find('span').text();
 
             if (!title || !href) {
                 return null;
@@ -54,22 +54,23 @@ async function handler() {
             return {
                 title,
                 link,
-                pubDate: date ? timezone(parseDate(date), 8) : undefined,
+                pubDate: date ? parseDate(date, 8) : undefined,
             };
         })
-        .filter((item): item is { title: string; link: string; pubDate?: Date } => item !== null);
+        .filter((item): item is { title: string; link: string; pubDate: Temporal.Instant | undefined } => item !== null);
 
-    const items = await Promise.all(
-        list.map((item) =>
-            cache.tryGet(item.link, async () => {
+    const items = await pMap(
+        list,
+        async (item) => {
+            const details = await cache.tryGet(`itsec:news-details:${item.link}`, async () => {
                 const { data: detailResponse } = await got(item.link);
                 const $detail = load(detailResponse);
 
-                const title = $detail('.article-tit').text() || item.title;
-                const date = $detail('.article .date').text().trim();
+                const title = $detail('.article-tit').text();
+                const date = $detail('.article .date').text();
                 const author = $detail('.article .from').last().text().trim();
 
-                $detail('#js_content script, #js_content style').remove();
+                $detail('#js_content style').remove();
                 const description = $detail('#js_content .TRS_Editor').html() || $detail('#js_content').html();
 
                 return {
@@ -77,10 +78,12 @@ async function handler() {
                     link: item.link,
                     description,
                     author,
-                    pubDate: date ? timezone(parseDate(date), 8) : item.pubDate,
+                    pubDate: date ? parseDate(date, 8) : undefined,
                 };
-            })
-        )
+            });
+            return { ...item, ...details, title: details.title || item.title, pubDate: details.pubDate ?? item.pubDate };
+        },
+        { concurrency: 3 }
     );
 
     return {
